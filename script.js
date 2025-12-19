@@ -1,9 +1,6 @@
 // ========== Supabase Configuration ==========
-const SUPABASE_URL = 'https://teplbwwhawnirulmbpyd.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_pKHbbzYnwfAaoXDmDH_Ctg_iKTiP6zf';
-
-// Initialize Supabase
-const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const WEBAIDEA_SUPABASE_URL = 'https://teplbwwhawnirulmbpyd.supabase.co';
+const WEBAIDEA_SUPABASE_KEY = 'sb_publishable_pKHbbzYnwfAaoXDmDH_Ctg_iKTiP6zf';
 
 // Global variables
 let currentUser = null;
@@ -14,8 +11,11 @@ let products = [];
 window.addEventListener('DOMContentLoaded', async function() {
     console.log('🚀 ويب أيديا مع Supabase - متصل!');
     
-    // Load products immediately
-    await loadProducts();
+    // Setup event listeners first
+    setupEventListeners();
+    
+    // Initialize Supabase client
+    initializeSupabase();
     
     // Check if admin is logged in
     const savedUser = localStorage.getItem('webaidea_currentUser');
@@ -25,27 +25,79 @@ window.addEventListener('DOMContentLoaded', async function() {
         updateUI();
     }
     
-    // Setup event listeners
-    setupEventListeners();
+    // Load products
+    await loadProducts();
+    
+    // إضافة هذا الكود هنا للتحقق من وجود الجدول وإظهار زر الإنشاء
+    const tableExists = await checkTableExists();
+    if (!tableExists) {
+        setTimeout(() => {
+            addCreateTableButton();
+        }, 1000);
+    }
     
     // Auto-check table every 5 seconds
-    setInterval(checkTableExists, 5000);
+    setInterval(async () => {
+        const exists = await checkTableExists();
+        if (!exists) {
+            addCreateTableButton();
+        } else {
+            const btn = document.getElementById('createTableBtn');
+            if (btn) btn.style.display = 'none';
+        }
+    }, 5000);
 });
+
+// ========== Initialize Supabase Client ==========
+function initializeSupabase() {
+    try {
+        // Check if supabase is already initialized
+        if (window.webaideaSupabase) {
+            console.log('✅ Supabase client already initialized');
+            return window.webaideaSupabase;
+        }
+        
+        // Create new client
+        window.webaideaSupabase = window.supabase.createClient(WEBAIDEA_SUPABASE_URL, WEBAIDEA_SUPABASE_KEY);
+        console.log('✅ تم تهيئة Supabase بنجاح');
+        return window.webaideaSupabase;
+    } catch (error) {
+        console.error('❌ خطأ في تهيئة Supabase:', error);
+        return null;
+    }
+}
 
 // ========== Check if Table Exists ==========
 async function checkTableExists() {
     try {
-        const { error } = await supabase
+        if (!window.webaideaSupabase) {
+            console.log('⚠️ Supabase client not initialized');
+            return false;
+        }
+        
+        const { data, error } = await window.webaideaSupabase
             .from('products')
             .select('id')
             .limit(1);
         
-        if (error && error.message.includes('does not exist')) {
-            console.log('⚠️ جدول المنتجات غير موجود بعد');
+        if (error) {
+            console.log('❌ خطأ في التحقق من الجدول:', error.message);
+            
+            // التحقق من أنواع الأخطاء المختلفة
+            if (error.message.includes('does not exist') || 
+                error.message.includes('relation') || 
+                error.message.includes('جدول')) {
+                console.log('📭 جدول المنتجات غير موجود');
+                return false;
+            }
             return false;
         }
+        
+        console.log('✅ جدول المنتجات موجود');
         return true;
+        
     } catch (error) {
+        console.error('❌ خطأ في التحقق من الجدول:', error);
         return false;
     }
 }
@@ -55,7 +107,15 @@ async function loadProducts() {
     try {
         console.log('🔄 جاري تحميل المنتجات من Supabase...');
         
-        const { data, error } = await supabase
+        if (!window.webaideaSupabase) {
+            console.log('⚠️ يستخدم بيانات تجريبية (Supabase غير متصل)');
+            products = getSampleProducts();
+            renderProducts();
+            showNotification('⚠️ يستخدم بيانات تجريبية (Supabase غير متصل)', 'warning');
+            return;
+        }
+        
+        const { data, error } = await window.webaideaSupabase
             .from('products')
             .select('*')
             .order('created_at', { ascending: false });
@@ -73,14 +133,23 @@ async function loadProducts() {
         
         products = data || [];
         
+        // Check for local backup
+        const localBackup = localStorage.getItem('webaidea_products_backup');
+        if (localBackup) {
+            const backupProducts = JSON.parse(localBackup);
+            products = [...backupProducts, ...products.filter(p => !backupProducts.some(bp => bp.id === p.id))];
+        }
+        
         // Render products
         renderProducts();
         
-        console.log(`✅ تم تحميل ${products.length} منتج من Supabase`);
+        console.log(`✅ تم تحميل ${products.length} منتج`);
         
     } catch (error) {
         console.error('❌ خطأ في تحميل المنتجات:', error);
-        showNotification('❌ فشل تحميل المنتجات', 'error');
+        products = getSampleProducts();
+        renderProducts();
+        showNotification('❌ فشل تحميل المنتجات - استخدام بيانات تجريبية', 'error');
     }
 }
 
@@ -195,9 +264,18 @@ async function addProductToSupabase(title, price, description, imageUrl, contact
             return false;
         }
         
+        // التحقق أولاً من وجود الجدول
+        const tableExists = await checkTableExists();
+        
+        if (!tableExists) {
+            showNotification('❌ جدول المنتجات غير موجود! استخدم زر إنشاء الجداول', 'error');
+            addCreateTableButton(); // تأكد من ظهور الزر
+            return false;
+        }
+        
         showNotification('🔄 جاري نشر المنتج إلى السحابة...', 'info');
         
-        const { data, error } = await supabase
+        const { data, error } = await window.webaideaSupabase
             .from('products')
             .insert([
                 {
@@ -214,12 +292,9 @@ async function addProductToSupabase(title, price, description, imageUrl, contact
             .select();
         
         if (error) {
-            if (error.message.includes('does not exist')) {
-                // Table doesn't exist - save locally
-                console.log('⚠️ جدول غير موجود - حفظ محلياً');
-                return await addProductLocally(title, price, description, imageUrl, contact);
-            }
-            throw error;
+            console.error('❌ خطأ في إضافة المنتج:', error);
+            showNotification('❌ فشل نشر المنتج: ' + error.message, 'error');
+            return false;
         }
         
         console.log('✅ تم إضافة المنتج إلى Supabase:', data);
@@ -237,9 +312,7 @@ async function addProductToSupabase(title, price, description, imageUrl, contact
     } catch (error) {
         console.error('❌ خطأ في إضافة المنتج إلى Supabase:', error);
         showNotification('❌ فشل نشر المنتج: ' + error.message, 'error');
-        
-        // Fallback to local storage
-        return await addProductLocally(title, price, description, imageUrl, contact);
+        return false;
     }
 }
 
@@ -297,7 +370,19 @@ async function deleteProduct(productId) {
     try {
         if (!confirm('هل تريد حذف هذا المنتج؟')) return false;
         
-        const { error } = await supabase
+        // التحقق من وجود الجدول
+        const tableExists = await checkTableExists();
+        
+        if (!tableExists) {
+            // Delete locally
+            products = products.filter(p => p.id != productId);
+            saveProductsToLocalStorage();
+            renderProducts();
+            showNotification('✅ تم حذف المنتج محلياً', 'success');
+            return true;
+        }
+        
+        const { error } = await window.webaideaSupabase
             .from('products')
             .delete()
             .eq('id', productId);
@@ -430,6 +515,19 @@ function setupEventListeners() {
     if (menuToggle) {
         menuToggle.addEventListener('click', toggleMenu);
     }
+    
+    // Close modal on outside click
+    window.addEventListener('click', (e) => {
+        const authModal = document.getElementById('authModal');
+        if (authModal && e.target === authModal) {
+            closeModal();
+        }
+        
+        const detailModal = document.getElementById('productDetailModal');
+        if (detailModal && e.target === detailModal) {
+            closeDetailModal();
+        }
+    });
 }
 
 // ========== Merchant Post Ad ==========
@@ -779,12 +877,6 @@ function showMainSite() {
     if (navbar) navbar.style.display = 'block';
 }
 
-function goToMainSite() {
-    if (confirm('هل تريد العودة للقائمة الرئيسية؟')) {
-        logoutAdmin();
-    }
-}
-
 function logoutAdmin() {
     if (confirm('هل تريد تسجيل الخروج من لوحة الإدارة؟')) {
         isAdminLoggedIn = false;
@@ -800,6 +892,26 @@ function logoutAdmin() {
         
         showNotification('✅ تم تسجيل الخروج من لوحة الإدارة', 'success');
     }
+}
+
+function switchAdminTab(tabId) {
+    // Remove active class from all tabs
+    document.querySelectorAll('.tab-link').forEach(tab => {
+        tab.classList.remove('active');
+    });
+    
+    // Hide all tab contents
+    document.querySelectorAll('.tab-content').forEach(content => {
+        content.classList.remove('active-tab');
+    });
+    
+    // Add active class to clicked tab
+    const activeTab = document.querySelector(`[data-tab="${tabId}"]`);
+    if (activeTab) activeTab.classList.add('active');
+    
+    // Show corresponding content
+    const activeContent = document.getElementById(tabId);
+    if (activeContent) activeContent.classList.add('active-tab');
 }
 
 // ========== Admin Tables (Simplified) ==========
@@ -834,11 +946,6 @@ async function renderAdminTables() {
 // ========== Helper Functions ==========
 function redirectToInstagram() {
     window.open('https://www.instagram.com/webaidea?igsh=ajVyNm0yZHdlMnNi&utm_source=qr', '_blank');
-}
-
-function toggleMenu() {
-    const navLinks = document.querySelector('.nav-links');
-    navLinks.classList.toggle('active');
 }
 
 // ========== Notification System ==========
@@ -922,6 +1029,12 @@ function showNotification(message, type = 'info') {
 
 // ========== Create Table Button ==========
 function addCreateTableButton() {
+    // إذا الزر موجود بالفعل، لا تنشئه ثانية
+    if (document.getElementById('createTableBtn')) {
+        document.getElementById('createTableBtn').style.display = 'flex';
+        return;
+    }
+    
     const btn = document.createElement('button');
     btn.id = 'createTableBtn';
     btn.className = 'btn btn-secondary';
@@ -948,11 +1061,13 @@ function addCreateTableButton() {
     };
     
     document.body.appendChild(btn);
+    console.log('✅ تم إضافة زر إنشاء الجداول');
 }
 
+// ========== دالة إنشاء الجداول يدوياً ==========
 function createTableManually() {
-    const sqlCode = `
-CREATE TABLE products (
+    const sqlCode = `-- SQL Code to create products table
+CREATE TABLE IF NOT EXISTS products (
     id BIGSERIAL PRIMARY KEY,
     title TEXT NOT NULL,
     price NUMERIC NOT NULL,
@@ -964,27 +1079,137 @@ CREATE TABLE products (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Enable public access
+-- Enable RLS
 ALTER TABLE products ENABLE ROW LEVEL SECURITY;
 
+-- Create policy for public access
 DROP POLICY IF EXISTS "Enable public access" ON products;
 CREATE POLICY "Enable public access" ON products
     FOR ALL USING (true)
-    WITH CHECK (true);
-`;
+    WITH CHECK (true);`;
     
-    alert(`❗ لإنشاء الجداول يدوياً:\n\n1. سجل دخول إلى Supabase\n2. اذهب إلى SQL Editor\n3. الصق هذا الكود:\n\n${sqlCode}\n\n4. اضغط Run`);
+    // فتح نافذة منبثقة لعرض الكود
+    const modal = document.createElement('div');
+    modal.style.cssText = `
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        background: rgba(0,0,0,0.8);
+        z-index: 3000;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    `;
     
-    console.log('📋 كود SQL لإنشاء الجداول:', sqlCode);
+    modal.innerHTML = `
+        <div style="background: white; padding: 2rem; border-radius: 12px; width: 90%; max-width: 600px; max-height: 80vh; overflow-y: auto;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+                <h3 style="margin: 0; color: #333;">
+                    <i class="fas fa-code"></i> كود SQL لإنشاء الجداول
+                </h3>
+                <span onclick="this.parentElement.parentElement.parentElement.remove()" 
+                      style="font-size: 1.5rem; cursor: pointer; color: #666;">&times;</span>
+            </div>
+            
+            <div style="background: #f5f5f5; padding: 1rem; border-radius: 8px; margin-bottom: 1rem;">
+                <p style="color: #666; margin-bottom: 0.5rem;">
+                    <i class="fas fa-info-circle"></i> اتبع هذه الخطوات:
+                </p>
+                <ol style="color: #333; margin-right: 1rem;">
+                    <li>سجل دخول إلى <a href="https://app.supabase.com" target="_blank">Supabase Dashboard</a></li>
+                    <li>اذهب إلى <strong>SQL Editor</strong></li>
+                    <li>انسخ الكود أدناه والصقه في المحرر</li>
+                    <li>اضغط على زر <strong>Run</strong></li>
+                    <li>عد إلى الموقع وقم بتحديث الصفحة (F5)</li>
+                </ol>
+            </div>
+            
+            <textarea id="sqlCodeText" style="width: 100%; height: 200px; padding: 1rem; font-family: monospace; font-size: 0.9rem; border: 1px solid #ddd; border-radius: 8px; margin-bottom: 1rem;">${sqlCode}</textarea>
+            
+            <div style="display: flex; gap: 1rem; justify-content: center;">
+                <button onclick="copySQLCode()" style="background: #4361ee; color: white; padding: 0.8rem 1.5rem; border-radius: 8px; border: none; cursor: pointer; display: flex; align-items: center; gap: 8px;">
+                    <i class="fas fa-copy"></i> نسخ الكود
+                </button>
+                <button onclick="openSupabaseSQL()" style="background: #3a0ca3; color: white; padding: 0.8rem 1.5rem; border-radius: 8px; border: none; cursor: pointer; display: flex; align-items: center; gap: 8px;">
+                    <i class="fas fa-external-link-alt"></i> فتح Supabase
+                </button>
+                <button onclick="this.parentElement.parentElement.parentElement.remove()" style="background: #666; color: white; padding: 0.8rem 1.5rem; border-radius: 8px; border: none; cursor: pointer;">
+                    إغلاق
+                </button>
+            </div>
+        </div>
+    `;
+    
+    document.body.appendChild(modal);
 }
 
-// ========== Auto-add Create Table Button ==========
-setTimeout(() => {
-    addCreateTableButton();
-}, 2000);
+// ========== دالة مساعدة لنسخ الكود ==========
+function copySQLCode() {
+    const textarea = document.getElementById('sqlCodeText');
+    textarea.select();
+    document.execCommand('copy');
+    showNotification('📋 تم نسخ كود SQL إلى الحافظة', 'success');
+}
+
+// ========== دالة لفتح Supabase ==========
+function openSupabaseSQL() {
+    window.open('https://app.supabase.com/project/_/sql', '_blank');
+}
+
+// ========== دالة لاختبار الاتصال والوصول ==========
+async function testDatabaseAccess() {
+    try {
+        console.log('🔍 اختبار الوصول إلى قاعدة البيانات...');
+        
+        if (!window.webaideaSupabase) {
+            console.log('❌ Supabase غير متصل');
+            return false;
+        }
+        
+        // محاولة قراءة
+        const { data: readData, error: readError } = await window.webaideaSupabase
+            .from('products')
+            .select('*')
+            .limit(1);
+        
+        if (readError) {
+            console.error('❌ خطأ في القراءة:', readError.message);
+            return false;
+        }
+        
+        console.log('✅ القراءة ناجحة:', readData);
+        return true;
+        
+    } catch (error) {
+        console.error('❌ فشل اختبار قاعدة البيانات:', error);
+        return false;
+    }
+}
+
+// ========== استدعاء الاختبار بعد التحميل ==========
+window.addEventListener('load', () => {
+    setTimeout(async () => {
+        if (window.webaideaSupabase) {
+            const accessOk = await testDatabaseAccess();
+            if (!accessOk) {
+                showNotification('⚠️ مشكلة في الوصول إلى قاعدة البيانات', 'warning');
+                addCreateTableButton();
+            }
+        }
+    }, 3000);
+});
+
+// ========== Toggle Menu Function ==========
+function toggleMenu() {
+    const navLinks = document.querySelector('.nav-links');
+    navLinks.classList.toggle('show');
+}
 
 // ========== Success Message ==========
 console.log('🎯 موقع ويب أيديا متصل بـ Supabase بنجاح!');
 console.log('📊 قاعدة البيانات: https://teplbwwhawnirulmbpyd.supabase.co');
 console.log('🔑 المفتاح: sb_publishable_pKHbbzYnwfAaoXDmDH_Ctg_iKTiP6zf');
 console.log('👑 بيانات المدير: msdfrrt@gmail.com / Shabib95873061@99');
+console.log('📋 كود SQL لإنشاء الجداول متاح عند الضغط على زر "إنشاء الجداول"');
